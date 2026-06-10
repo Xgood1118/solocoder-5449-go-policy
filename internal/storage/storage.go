@@ -356,17 +356,26 @@ func parseInt(s string) (int, error) {
 	return n, err
 }
 
-func (s *Store) Repair() error {
+type RepairReport struct {
+	BucketName      string   `json:"bucket_name"`
+	TotalRecords    int      `json:"total_records"`
+	CorruptRecords  int      `json:"corrupt_records"`
+	CorruptKeys     []string `json:"corrupt_keys,omitempty"`
+	RepairedRecords int      `json:"repaired_records"`
+}
+
+func (s *Store) Repair() ([]*RepairReport, error) {
 	if err := s.db.Close(); err != nil {
-		return err
+		return nil, fmt.Errorf("close db for repair: %w", err)
 	}
+
 	cfg := config.AppConfig
 	db, err := bbolt.Open(cfg.DBPath, 0600, &bbolt.Options{
 		ReadOnly: false,
 		Timeout:  30 * time.Second,
 	})
 	if err != nil {
-		return fmt.Errorf("reopen db failed: %w", err)
+		return nil, fmt.Errorf("reopen db failed: %w", err)
 	}
 	s.db = db
 
@@ -382,27 +391,77 @@ func (s *Store) Repair() error {
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("recreate buckets: %w", err)
+		return nil, fmt.Errorf("recreate buckets: %w", err)
 	}
 
-	var corruptCount int
-	err = s.db.View(func(tx *bbolt.Tx) error {
-		b := tx.Bucket(bucketPolicies)
-		return b.ForEach(func(k, v []byte) error {
-			var p models.Policy
-			if err := s.decryptVal(v, &p); err != nil {
-				corruptCount++
+	bucketDefs := []struct {
+		name   []byte
+		label  string
+		sample interface{}
+	}{
+		{bucketPolicies, "policies", &models.Policy{}},
+		{bucketEndorsements, "endorsements", &models.Endorsement{}},
+		{bucketClaims, "claims", &models.Claim{}},
+		{bucketNCDRecords, "ncd_records", &models.NCDRecord{}},
+		{bucketReminders, "reminders", &models.RenewalReminder{}},
+	}
+
+	var reports []*RepairReport
+
+	for _, bd := range bucketDefs {
+		report := &RepairReport{BucketName: bd.label}
+
+		var corruptKeys []string
+		var totalRecords int
+
+		err = s.db.View(func(tx *bbolt.Tx) error {
+			b := tx.Bucket(bd.name)
+			if b == nil {
+				return nil
 			}
-			return nil
+			return b.ForEach(func(k, v []byte) error {
+				totalRecords++
+				if err := s.decryptVal(v, bd.sample); err != nil {
+					corruptKeys = append(corruptKeys, string(k))
+				}
+				return nil
+			})
 		})
-	})
-	if err != nil {
-		return fmt.Errorf("integrity check: %w", err)
+		if err != nil {
+			report.TotalRecords = totalRecords
+			report.CorruptRecords = len(corruptKeys)
+			report.CorruptKeys = corruptKeys
+			reports = append(reports, report)
+			continue
+		}
+
+		report.TotalRecords = totalRecords
+		report.CorruptRecords = len(corruptKeys)
+		report.CorruptKeys = corruptKeys
+
+		if len(corruptKeys) > 0 {
+			var repaired int
+			err = s.db.Update(func(tx *bbolt.Tx) error {
+				b := tx.Bucket(bd.name)
+				if b == nil {
+					return nil
+				}
+				for _, key := range corruptKeys {
+					if err := b.Delete([]byte(key)); err == nil {
+						repaired++
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				reports = append(reports, report)
+				continue
+			}
+			report.RepairedRecords = repaired
+		}
+
+		reports = append(reports, report)
 	}
 
-	if corruptCount > 0 {
-		return fmt.Errorf("found %d corrupted policy records, manual recovery needed", corruptCount)
-	}
-
-	return nil
+	return reports, nil
 }

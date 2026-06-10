@@ -455,11 +455,41 @@ var policyRepairCmd = &cobra.Command{
 	Short: "修复数据库",
 	Run: func(cmd *cobra.Command, args []string) {
 		fmt.Println("开始修复数据库...")
-		if err := store.Repair(); err != nil {
+		reports, err := store.Repair()
+		if err != nil {
 			fmt.Printf("修复失败: %v\n", err)
 			return
 		}
-		fmt.Println("数据库修复完成")
+
+		table := tablewriter.NewWriter(os.Stdout)
+		table.SetHeader([]string{"Bucket", "总记录数", "损坏数", "已清理", "损坏Key"})
+
+		hasCorrupt := false
+		for _, r := range reports {
+			corruptKeys := ""
+			if len(r.CorruptKeys) > 0 {
+				hasCorrupt = true
+				corruptKeys = strings.Join(r.CorruptKeys, ", ")
+				if len(corruptKeys) > 50 {
+					corruptKeys = corruptKeys[:50] + "..."
+				}
+			}
+			table.Append([]string{
+				r.BucketName,
+				fmt.Sprintf("%d", r.TotalRecords),
+				fmt.Sprintf("%d", r.CorruptRecords),
+				fmt.Sprintf("%d", r.RepairedRecords),
+				corruptKeys,
+			})
+		}
+
+		table.Render()
+
+		if hasCorrupt {
+			fmt.Println("\n注意: 发现并清理了损坏记录，建议检查业务数据完整性")
+		} else {
+			fmt.Println("\n数据库完整性检查通过，未发现损坏记录")
+		}
 	},
 }
 
