@@ -64,8 +64,6 @@ func (g *Generator) addSignatureSection(pdf *gofpdf.Fpdf, signTypes ...string) {
 		pdf.Ln(6)
 		pdf.SetX(colX)
 
-		pdf.ImageOptions = gofpdf.ImageOptions{ImageType: "png"}
-
 		sigFile := filepath.Join(g.sigImageDir, signType+".b64")
 		data, err := os.ReadFile(sigFile)
 		if err != nil {
